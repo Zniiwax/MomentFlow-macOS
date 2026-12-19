@@ -42,6 +42,14 @@ public struct MediaSelection: Codable, Hashable, Sendable {
     /// 只有声音时存 m4a，否则存 mp4。
     public var fileExtension: String { video ? "mp4" : "m4a" }
 
+    public var modeTitle: String {
+        var parts: [String] = []
+        if video { parts.append("Screen") }
+        if systemAudio { parts.append("System Audio") }
+        if microphone { parts.append("Mic") }
+        return parts.joined(separator: " + ")
+    }
+
     public var summary: String {
         var parts: [String] = []
         if video { parts.append("画面") }

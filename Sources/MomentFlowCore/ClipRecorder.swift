@@ -84,6 +84,7 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
     private let stateLock = NSLock()
 
     // 以下状态只在 sampleQueue 上访问。
+    private weak var sampleStream: SCStream?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
@@ -96,6 +97,7 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
     private var microphoneFailed = false
     private var outputURL: URL?
     private var wantsVideo = true
+    private var timeline = RecordingTimeline<CMSampleBuffer>()
     private var sessionStart: CMTime?
     private var lastSampleTime: CMTime?
     private var pendingFailure: Error?
@@ -166,6 +168,8 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
         let stream = SCStream(filter: setup.filter, configuration: config, delegate: self)
 
         try withSampleQueue {
+            self.resetLocked()
+            self.sampleStream = stream
             try self.prepareWriterLocked(
                 outputURL: outputURL,
                 microphoneURL: media.microphone ? microphoneOutputURL : nil,
@@ -176,6 +180,7 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
             )
         }
 
+        setStream(stream)
         do {
             if media.video {
                 try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
@@ -188,11 +193,10 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
             }
             try await stream.startCapture()
         } catch {
+            setStream(nil)
             withSampleQueue { self.resetLocked() }
             throw Failure.stream(Self.describe(error))
         }
-
-        setStream(stream)
     }
 
     private func prepareWriterLocked(
@@ -247,6 +251,7 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
         self.microphoneURL = microphoneURL
         self.wantsMicrophone = media.microphone
         wantsVideo = media.video
+        timeline = RecordingTimeline()
         sessionStart = nil
         lastSampleTime = nil
         pendingFailure = nil
@@ -291,6 +296,12 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
             return
         }
 
+        guard sessionStart != nil else {
+            writer.cancelWriting()
+            resetLocked()
+            continuation.resume(throwing: Failure.writer("没有收到可写入的画面或声音"))
+            return
+        }
         let duration = durationLocked()
         let microphoneWriter = self.microphoneWriter
         let microphoneURL = self.microphoneURL
@@ -325,15 +336,13 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
         }
     }
 
-    /// 时长以「最后到达的那一路样本」为准。
-    ///
-    /// 不能只看视频：只录声音的时候没有视频样本，那样算出来永远是 0。
     private func durationLocked() -> TimeInterval {
         guard let start = sessionStart, let end = lastSampleTime, end > start else { return 0 }
         return CMTimeGetSeconds(CMTimeSubtract(end, start))
     }
 
     private func resetLocked() {
+        sampleStream = nil
         writer = nil
         videoInput = nil
         audioInput = nil
@@ -345,27 +354,49 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
         microphoneFailed = false
         outputURL = nil
         wantsVideo = true
+        timeline = RecordingTimeline()
         sessionStart = nil
         lastSampleTime = nil
     }
 
     // MARK: - 追加样本（只在 sampleQueue 上跑）
 
-    private func ensureSession(at time: CMTime) {
-        guard let writer, sessionStart == nil else { return }
-        // 用第一个到的样本开 session。音频往往比视频先到，
-        // 如果等视频，先到的音频样本会因为早于 session 起点而被丢掉。
-        writer.startSession(atSourceTime: time)
-        sessionStart = time
+    private func receive(_ sample: CMSampleBuffer, track: RecordingTrack) {
+        let pts = sample.presentationTimeStamp
+        guard pts.isNumeric, CMSampleBufferDataIsReady(sample),
+              let writer, writer.status == .writing else { return }
+        if sessionStart == nil {
+            if track != (wantsVideo ? .screen : .system) {
+                timeline.buffer(sample, track: track, time: pts)
+                return
+            }
+            // Anchor on capture time, never the order of audio and screen callbacks.
+            writer.startSession(atSourceTime: pts)
+            sessionStart = pts
+            append(sample, track: track)
+            for pending in timeline.drain() {
+                append(pending.sample, track: pending.track)
+            }
+        } else {
+            append(sample, track: track)
+        }
     }
 
-    private func append(_ sampleBuffer: CMSampleBuffer, to input: AVAssetWriterInput?) {
-        guard let writer, let input, writer.status == .writing else { return }
-        let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        ensureSession(at: time)
-        guard input.isReadyForMoreMediaData else { return }
-        if input.append(sampleBuffer) {
-            lastSampleTime = time
+    private func append(_ sample: CMSampleBuffer, track: RecordingTrack) {
+        let pts = sample.presentationTimeStamp
+        guard let start = sessionStart,
+              timeline.accepts(track, time: pts, duration: sample.duration, start: start)
+        else { return }
+        if track == .mic {
+            appendMicrophone(sample)
+            return
+        }
+        guard let writer, writer.status == .writing,
+              let input = track == .screen ? videoInput : audioInput,
+              input.isReadyForMoreMediaData else { return }
+        if input.append(sample) {
+            let end = sample.duration.isNumeric && sample.duration > .zero ? pts + sample.duration : pts
+            lastSampleTime = max(lastSampleTime ?? start, end)
         } else {
             recordFailure(writer.error)
         }
@@ -433,7 +464,7 @@ public final class ClipRecorder: NSObject, @unchecked Sendable {
               writer.status == .writing
         else { return }
 
-        let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard let time = sessionStart else { return }
         if microphoneSessionStart == nil {
             writer.startSession(atSourceTime: time)
             microphoneSessionStart = time
@@ -639,9 +670,9 @@ extension ClipRecorder: SCStreamOutput {
         didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of type: SCStreamOutputType
     ) {
-        guard sampleBuffer.isValid else { return }
+        guard stream === sampleStream, sampleBuffer.isValid else { return }
         if #available(macOS 15.0, *), type == .microphone {
-            appendMicrophone(sampleBuffer)
+            receive(sampleBuffer, track: .mic)
             return
         }
         switch type {
@@ -649,9 +680,9 @@ extension ClipRecorder: SCStreamOutput {
             // 只录音频时没有视频轨，这里会自然丢弃。
             guard wantsVideo else { return }
             guard Self.isCompleteFrame(sampleBuffer) else { return }
-            append(sampleBuffer, to: videoInput)
+            receive(sampleBuffer, track: .screen)
         case .audio:
-            append(sampleBuffer, to: audioInput)
+            receive(sampleBuffer, track: .system)
         default:
             break
         }
@@ -662,8 +693,9 @@ extension ClipRecorder: SCStreamDelegate {
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
         // 这个回调不在 sampleQueue 上，所以只碰加锁的状态。
         stateLock.lock()
+        defer { stateLock.unlock() }
+        guard stream === runningStream else { return }
         lastStreamError = error
         runningStream = nil
-        stateLock.unlock()
     }
 }

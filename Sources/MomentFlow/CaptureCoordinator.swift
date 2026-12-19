@@ -95,6 +95,7 @@ final class CaptureCoordinator: ObservableObject {
     private var staging: URL?
     /// 录制成功但落盘失败时，把临时文件留下，别把用户刚录的东西删了。
     private var keepStagingOnFinish = false
+    var recordingModeTitle: String { activeMedia.modeTitle }
     private var activeMedia = MediaSelection.videoWithAudio
     /// 订阅设置里的录制默认项。
     private var settingsObservation: AnyCancellable?

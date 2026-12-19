@@ -352,7 +352,7 @@ final class MenuBarController: NSObject {
         guard let button = statusItem?.button else { return }
 
         let recording = capture.isRecording
-        let title = recording ? " \(capture.elapsedText)" : ""
+        let title = recording ? " \(capture.recordingModeTitle)  \(capture.elapsedText)" : ""
 
         // 只在真的变了的时候动按钮。
         //
