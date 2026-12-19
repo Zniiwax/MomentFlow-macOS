@@ -120,11 +120,7 @@ private struct CaptureToolbarView: View {
 
             Divider().frame(height: 18)
 
-            Text(coordinator.target?.summary ?? "还没选")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: 160, alignment: .leading)
+            selectionHint
 
             Button("开始录制") { coordinator.start() }
                 .keyboardShortcut(.defaultAction)
@@ -133,6 +129,27 @@ private struct CaptureToolbarView: View {
             Button("取消") { coordinator.dismiss() }
                 .keyboardShortcut(.cancelAction)
         }
+    }
+
+    /// 预留同一块位置，切换窗口或录制内容时不挤动开始、取消按钮。
+    private var selectionHint: some View {
+        let target = coordinator.target?.summary ?? "还没选"
+        let valid = coordinator.media.isValid
+        let message = valid ? target : "请选择画面或系统声音"
+        return HStack(spacing: 4) {
+            if !valid {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+            }
+            Text(message)
+                .foregroundStyle(valid ? Color.secondary : Color.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .font(.caption)
+        .frame(width: 160, alignment: .leading)
+        .help(message)
     }
 
     private var recordingControls: some View {
@@ -146,7 +163,7 @@ private struct CaptureToolbarView: View {
                     .monospacedDigit()
             }
 
-            Text(coordinator.media.summary)
+            Text(coordinator.activeRecordingSummary)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

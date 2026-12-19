@@ -122,6 +122,9 @@ final class CaptureCoordinator: ObservableObject {
         stage == .recording
     }
 
+    /// 麦克风未获授权时，本次实际录制的内容与工具栏预选项可能不同。
+    var activeRecordingSummary: String { activeMedia.summary }
+
     var canStart: Bool {
         media.isValid && target != nil && stage == .selecting
     }

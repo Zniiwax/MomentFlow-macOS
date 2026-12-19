@@ -176,9 +176,9 @@ private struct SettingsView: View {
                     NSWorkspace.shared.open(settings.libraryRoot)
                 }
             }
-            Text("每条录制会在里面单独建一个文件夹。")
+            Text("截图和录制文件直接保存在这个文件夹里。")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -199,35 +199,50 @@ private struct SettingsView: View {
     // MARK: - 录制默认项
 
     private var recordingDefaults: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             sectionTitle("录制默认项")
-            Text("新一次录制开始时用的勾选状态，之后还能在工具栏里改。")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
 
-            Toggle("画面", isOn: videoBinding)
-            Toggle("系统声音", isOn: audioBinding)
-            Toggle("麦克风", isOn: microphoneBinding)
-
-            Text("麦克风会单独存成一轨。用蓝牙耳机当麦克风时，系统会把蓝牙切到通话模式，系统声音的音质会一起下降。")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-
-            Picker("麦克风输入", selection: microphoneDeviceBinding) {
-                Text("跟随系统（\(AudioInputDevices.systemDefaultName ?? "默认设备")）")
-                    .tag(String?.none)
-                ForEach(AudioInputDevices.all()) { device in
-                    Text(device.name).tag(Optional(device.id))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 20) {
+                    Toggle("画面", isOn: videoBinding)
+                    Toggle("系统声音", isOn: audioBinding)
+                }
+                if settings.defaultMedia.isValid {
+                    Text("至少选择一项。录制前也可以在工具栏里调整。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    warning("请选择画面或系统声音，麦克风不能单独录制。")
                 }
             }
 
-            if let selected = selectedMicrophoneDevice, AudioInputDevices.isBluetooth(selected) {
-                warning("\(selected.name) 是蓝牙设备：录它的时候，系统声音会变成通话音质。")
-            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Toggle("麦克风", isOn: microphoneBinding)
+                    Text("可选 · 单独保存为 M4A 文件")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
-            if !settings.defaultMedia.isValid {
-                warning("两个都不选就没东西可录了。")
+                Picker("输入设备", selection: microphoneDeviceBinding) {
+                    Text("跟随系统（\(AudioInputDevices.systemDefaultName ?? "默认设备")）")
+                        .tag(String?.none)
+                    ForEach(AudioInputDevices.all()) { device in
+                        Text(device.name).tag(Optional(device.id))
+                    }
+                }
+
+                if let selected = selectedMicrophoneDevice, AudioInputDevices.isBluetooth(selected) {
+                    warning("\(selected.name) 是蓝牙设备：录它的时候，系统声音会变成通话音质。")
+                } else {
+                    Text("使用蓝牙耳机的麦克风时，系统声音的音质可能会下降。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
         }
     }
 
@@ -302,9 +317,10 @@ private struct SettingsView: View {
                     }
                 }
             }
-            Text("不需要麦克风权限——这个工具不录麦克风。")
+            Text("只有勾选麦克风并开始录制时才需要麦克风权限。未授权时仍会录制已选的画面或系统声音。")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

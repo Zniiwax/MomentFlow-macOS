@@ -14,6 +14,7 @@ final class MenuBarController: NSObject {
     private let capturer = MomentCapturer()
     private let notePanel = NotePanel()
     private let capture = CaptureCoordinator()
+    private let agentControl = AgentControl()
     private let welcome = WelcomeWindowController()
     private let settingsWindow = SettingsWindowController()
     private let settings = AppSettings.shared
@@ -80,6 +81,10 @@ final class MenuBarController: NSObject {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         refreshStatus()
+        agentControl.install { [weak self] action in
+            guard let self else { return AgentControl.Reply(ok: false, phase: "unavailable", error: "App is shutting down") }
+            return await self.handleAgentCommand(action)
+        }
 
         // 纯菜单栏应用不会弹出窗口。第一次启动如果不主动露个面，
         // 用户看到的就只是「双击了但什么都没发生」。
@@ -103,6 +108,7 @@ final class MenuBarController: NSObject {
     }
 
     func shutdown() {
+        agentControl.shutdown()
         timer?.invalidate()
         timer = nil
         if capture.isRecording {
@@ -114,6 +120,46 @@ final class MenuBarController: NSObject {
             NSStatusBar.system.removeStatusItem(statusItem)
         }
         statusItem = nil
+    }
+
+    private func handleAgentCommand(_ action: String) async -> AgentControl.Reply {
+        func phase() -> String {
+            switch capture.stage {
+            case .idle: return "idle"
+            case .selecting: return "selecting"
+            case .starting: return "starting"
+            case .recording: return "recording"
+            }
+        }
+        func failure(_ message: String) -> AgentControl.Reply {
+            AgentControl.Reply(ok: false, phase: phase(), error: message)
+        }
+        switch action {
+        case "status":
+            return AgentControl.Reply(ok: true, phase: phase(), file: lastMomentFile?.path)
+        case "start":
+            guard capture.stage == .idle else { return failure("Capture coordinator is busy") }
+            guard CapturePermission.hasScreenRecording else { return failure("Screen recording permission is required") }
+            guard !settings.defaultMedia.microphone || CapturePermission.hasMicrophone else {
+                return failure("Microphone permission is required by current recording settings")
+            }
+            capture.toggleQuickRecord()
+            for _ in 0..<100 where capture.stage == .starting {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard capture.stage == .recording else { return failure("Recording did not start; check phase") }
+            return AgentControl.Reply(ok: true, phase: phase())
+        case "stop":
+            guard capture.stage == .recording else { return failure("There is no active recording") }
+            lastMomentFile = nil
+            await capture.stopAndFinalize()
+            guard capture.stage == .idle, let file = lastMomentFile else {
+                return failure("Recording did not save to library")
+            }
+            return AgentControl.Reply(ok: true, phase: phase(), file: file.path)
+        default:
+            return failure("Unsupported action")
+        }
     }
 
     /// 按当前设置整组重注册。

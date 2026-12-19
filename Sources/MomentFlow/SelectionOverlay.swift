@@ -529,7 +529,7 @@ private final class SelectionView: NSView {
     private func drawHint() {
         let text = mode == .region
             ? "拖动鼠标框选区域　·　回车开始录制　·　Esc 取消"
-            : "移动到要录制的窗口上，点一下选它　·　Esc 取消"
+            : "点击高亮窗口开始录制　·　Esc 取消"
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 15, weight: .medium),
             .foregroundColor: NSColor.white
